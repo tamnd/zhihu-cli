@@ -2,76 +2,66 @@ package zhihu
 
 import (
 	"context"
-	"net/url"
-	"strings"
+	"time"
 
 	"github.com/tamnd/any-cli/kit"
 	"github.com/tamnd/any-cli/kit/errs"
 )
 
-// domain.go exposes zhihu as a kit Domain: a driver that a multi-domain
-// host (ant) enables with a single blank import,
+// domain.go exposes zhihu as a kit Domain driver.
+//
+// A multi-domain host (ant) enables it with a single blank import:
 //
 //	import _ "github.com/tamnd/zhihu-cli/zhihu"
 //
-// exactly as a database/sql program enables a driver with `import _
-// "github.com/lib/pq"`. The init below registers it; the host then dereferences
-// zhihu:// URIs by routing to the operations Register installs. The same
-// Domain also builds the standalone zhihu binary (see cli.NewApp), so the
-// binary and a host share one source of truth.
-//
-// This is the scaffold's starting point: one resource type, "page", served by a
-// resolver op and a list op. Add your real types here as you model the site.
+// The same Domain also builds the standalone zhihu binary (see cli.NewApp).
 func init() { kit.Register(Domain{}) }
 
-// Domain is the zhihu driver. It carries no state; the per-run client is
-// built by the factory Register hands kit.
+// Domain is the zhihu driver.
 type Domain struct{}
 
-// Info describes the scheme, the hostnames a pasted link is matched against, and
-// the identity reused for the binary's help and version.
+// Info describes the scheme, the hostnames a pasted link is matched against,
+// and the identity reused for the binary's help and version.
 func (Domain) Info() kit.DomainInfo {
 	return kit.DomainInfo{
 		Scheme: "zhihu",
 		Hosts:  []string{Host},
 		Identity: kit.Identity{
 			Binary: "zhihu",
-			Short:  "A command line for zhihu.",
-			Long: `A command line for zhihu.
-
-zhihu reads public zhihu data over plain HTTPS, shapes it into
-clean records, and prints output that pipes into the rest of your tools. No API
-key, nothing to run alongside it.`,
+			Short:  "Zhihu hot list and search suggestions (知乎)",
+			Long: `zhihu fetches the current Zhihu hot-list and search suggestions
+from the public Zhihu mobile API. No login required.`,
 			Site: Host,
 			Repo: "https://github.com/tamnd/zhihu-cli",
 		},
 	}
 }
 
-// Register installs the client factory and every operation onto app. A resolver
-// op (Single) names its own record type and answers `ant get`; a List op
-// enumerates a parent resource's members and answers `ant ls`.
+// Register installs the client factory and every operation onto app.
 func (Domain) Register(app *kit.App) {
 	app.SetClient(newClient)
 
-	// Resolver op: one record per id, the home of `zhihu page` and
-	// `ant get zhihu://page/<id>`.
-	kit.Handle(app, kit.OpMeta{Name: "page", Group: "read", Single: true,
-		Summary: "Fetch a page by path or URL", URIType: "page", Resolver: true,
-		Args: []kit.Arg{{Name: "ref", Help: "page path or URL"}}}, getPage)
+	// hot: list the current Zhihu hot questions (热榜)
+	kit.Handle(app, kit.OpMeta{
+		Name:    "hot",
+		Group:   "read",
+		List:    true,
+		Summary: "List the current Zhihu hot questions (热榜)",
+	}, hotOp)
 
-	// List op: members of a page, the home of `zhihu links` and `ant ls`.
-	// It emits page stubs, so every listed member is itself an addressable
-	// zhihu://page/ URI a host can follow.
-	kit.Handle(app, kit.OpMeta{Name: "links", Group: "read", List: true,
-		Summary: "List the pages a page links to", URIType: "page",
-		Args: []kit.Arg{{Name: "ref", Help: "page path or URL"}}}, listLinks)
+	// suggest: autocomplete suggestions for a query
+	kit.Handle(app, kit.OpMeta{
+		Name:    "suggest",
+		Group:   "read",
+		List:    true,
+		Summary: "Get autocomplete suggestions for a search query",
+		Args:    []kit.Arg{{Name: "query", Help: "search query to autocomplete"}},
+	}, suggestOp)
 }
 
-// newClient builds the client from the host-resolved config, so a host and the
-// standalone binary pace and identify themselves the same way.
+// newClient builds the client from host-resolved config.
 func newClient(_ context.Context, cfg kit.Config) (any, error) {
-	c := NewClient()
+	c := DefaultConfig()
 	if cfg.UserAgent != "" {
 		c.UserAgent = cfg.UserAgent
 	}
@@ -82,92 +72,84 @@ func newClient(_ context.Context, cfg kit.Config) (any, error) {
 		c.Retries = cfg.Retries
 	}
 	if cfg.Timeout > 0 {
-		c.HTTP.Timeout = cfg.Timeout
+		c.Timeout = cfg.Timeout
 	}
-	return c, nil
+	return NewClient(c), nil
 }
 
 // --- inputs ---
-//
-// Each handler takes a typed input struct. kit fills the fields from the tags:
-// kit:"arg" is a positional argument, kit:"flag,inherit" binds the framework's
-// shared flag of the same name, and kit:"inject" receives the client newClient
-// builds.
 
-type pageRef struct {
-	Ref    string  `kit:"arg" help:"page path or URL"`
-	Client *Client `kit:"inject"`
+type hotInput struct {
+	Limit  int           `kit:"flag,inherit" help:"max results"`
+	Delay  time.Duration `kit:"flag,inherit" help:"minimum spacing between requests"`
+	Client *Client       `kit:"inject"`
 }
 
-type listRef struct {
-	Ref    string  `kit:"arg" help:"page path or URL"`
-	Limit  int     `kit:"flag,inherit" help:"max results"`
-	Client *Client `kit:"inject"`
+type suggestInput struct {
+	Query  string        `kit:"arg" help:"search query to autocomplete"`
+	Limit  int           `kit:"flag,inherit" help:"max results"`
+	Delay  time.Duration `kit:"flag,inherit" help:"minimum spacing between requests"`
+	Client *Client       `kit:"inject"`
 }
 
 // --- handlers ---
 
-func getPage(ctx context.Context, in pageRef, emit func(*Page) error) error {
-	p, err := in.Client.GetPage(ctx, pagePath(in.Ref))
+func hotOp(ctx context.Context, in hotInput, emit func(HotItem) error) error {
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	items, err := in.Client.Hot(ctx, limit)
 	if err != nil {
 		return mapErr(err)
 	}
-	return emit(p)
-}
-
-func listLinks(ctx context.Context, in listRef, emit func(*Page) error) error {
-	pages, err := in.Client.PageLinks(ctx, pagePath(in.Ref), in.Limit)
-	if err != nil {
-		return mapErr(err)
-	}
-	for _, p := range pages {
-		if err := emit(p); err != nil {
+	for _, item := range items {
+		if err := emit(item); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// --- Resolver: the URI-native string functions, pure and network-free ---
-
-// Classify turns any accepted input — a bare path or a full zhihu.com URL —
-// into the canonical (type, id), so `ant resolve` and `ant url` touch no network.
-func (Domain) Classify(input string) (uriType, id string, err error) {
-	id = pagePath(input)
-	if id == "" {
-		return "", "", errs.Usage("unrecognized zhihu reference: %q", input)
+func suggestOp(ctx context.Context, in suggestInput, emit func(Suggestion) error) error {
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 10
 	}
-	return "page", id, nil
+	items, err := in.Client.Suggest(ctx, in.Query, limit)
+	if err != nil {
+		return mapErr(err)
+	}
+	for _, item := range items {
+		if err := emit(item); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// Locate is the inverse: the live https URL for a (type, id).
+// --- Resolver: pure string functions, no network ---
+
+// Classify turns an input into the canonical (type, id).
+// Zhihu questions live at /question/{id}.
+func (Domain) Classify(input string) (uriType, id string, err error) {
+	if input == "" {
+		return "", "", errs.Usage("empty zhihu reference")
+	}
+	return "hot", input, nil
+}
+
+// Locate returns the live https URL for a (type, id).
 func (Domain) Locate(uriType, id string) (string, error) {
-	if uriType != "page" {
+	switch uriType {
+	case "hot":
+		return "https://www.zhihu.com/question/" + id, nil
+	default:
 		return "", errs.Usage("zhihu has no resource type %q", uriType)
 	}
-	return BaseURL + "/" + strings.Trim(id, "/"), nil
 }
 
-// --- helpers ---
-
-// pagePath turns any accepted input into the canonical page id: the path of a
-// full URL on this host, or a bare path with its slashes trimmed.
-func pagePath(input string) string {
-	input = strings.TrimSpace(input)
-	if u, err := url.Parse(input); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
-		return strings.Trim(u.Path, "/")
-	}
-	return strings.Trim(input, "/")
-}
-
-// mapErr converts a library error into the kit error kind that carries the right
-// exit code, so a host renders the same outcomes the standalone binary does. As
-// you add sentinel errors to the library, map them here, for example:
-//
-//	case errors.Is(err, ErrNotFound):
-//		return errs.NotFound("%s", err.Error())
-//	case errors.Is(err, ErrRateLimited):
-//		return errs.RateLimited("%s", err.Error())
+// mapErr converts a library error into the kit error kind.
 func mapErr(err error) error {
 	return err
 }
