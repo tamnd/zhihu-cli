@@ -41,26 +41,41 @@ func genderStr(g int) string {
 }
 
 func questionFrom(w wireQuestion) Question {
+	topics := make([]string, 0, len(w.Topics))
+	for _, t := range w.Topics {
+		if t.Name != "" {
+			topics = append(topics, t.Name)
+		}
+	}
 	return Question{
-		ID:        w.ID,
-		Title:     w.Title,
-		Detail:    stripHTML(w.Detail),
-		Answers:   w.AnswerCount,
-		Comments:  w.CommentCount,
-		Followers: w.FollowerCount,
-		Views:     w.ViewCount,
-		Author:    w.Author.Name,
-		CreatedAt: unixTime(w.Created),
-		UpdatedAt: unixTime(w.UpdatedTime),
-		IsClosed:  w.IsClosed,
-		URL:       fmt.Sprintf("https://www.zhihu.com/question/%d", w.ID),
+		ID:          w.ID,
+		Title:       w.Title,
+		Excerpt:     stripHTML(w.Excerpt),
+		Detail:      stripHTML(w.Detail),
+		Answers:     w.AnswerCount,
+		Comments:    w.CommentCount,
+		Followers:   w.FollowerCount,
+		Views:       w.ViewCount,
+		Author:      w.Author.Name,
+		AuthorToken: w.Author.URLToken,
+		Topics:      topics,
+		CreatedAt:   unixTime(w.Created),
+		UpdatedAt:   unixTime(w.UpdatedTime),
+		IsClosed:    w.IsClosed,
+		URL:         fmt.Sprintf("https://www.zhihu.com/question/%d", w.ID),
 	}
 }
 
 func answerFrom(w wireAnswer) Answer {
 	content := stripHTML(w.Content)
 	if content == "" {
-		content = w.Excerpt
+		content = stripHTML(w.Excerpt)
+	}
+	var u string
+	if w.Question.ID != 0 {
+		u = fmt.Sprintf("https://www.zhihu.com/question/%d/answer/%d", w.Question.ID, w.ID)
+	} else {
+		u = fmt.Sprintf("https://www.zhihu.com/answer/%d", w.ID)
 	}
 	return Answer{
 		ID:            w.ID,
@@ -68,18 +83,18 @@ func answerFrom(w wireAnswer) Answer {
 		QuestionTitle: w.Question.Title,
 		Author:        w.Author.Name,
 		AuthorToken:   w.Author.URLToken,
+		Excerpt:       stripHTML(w.Excerpt),
 		Content:       content,
 		Votes:         w.VoteupCount,
 		Comments:      w.CommentCount,
 		CreatedAt:     unixTime(w.CreatedTime),
 		UpdatedAt:     unixTime(w.UpdatedTime),
-		URL:           fmt.Sprintf("https://www.zhihu.com/question/%d/answer/%d", w.Question.ID, w.ID),
+		URL:           u,
 	}
 }
 
 func answerFromSingle(w wireAnswer, qid int64) Answer {
-	// single-answer endpoint doesn't populate w.Question; use qid from the URL
-	if w.Question.ID == 0 {
+	if w.Question.ID == 0 && qid != 0 {
 		w.Question.ID = qid
 	}
 	return answerFrom(w)
@@ -88,11 +103,12 @@ func answerFromSingle(w wireAnswer, qid int64) Answer {
 func articleFrom(w wireArticle) Article {
 	content := stripHTML(w.Content)
 	if content == "" {
-		content = w.Excerpt
+		content = stripHTML(w.Excerpt)
 	}
 	return Article{
 		ID:          w.ID,
 		Title:       w.Title,
+		Excerpt:     stripHTML(w.Excerpt),
 		Content:     content,
 		Author:      w.Author.Name,
 		AuthorToken: w.Author.URLToken,
@@ -117,6 +133,8 @@ func userFrom(w wireUser) User {
 		Articles:    w.ArticlesCount,
 		Questions:   w.QuestionCount,
 		Votes:       w.VoteupCount,
+		Thanked:     w.ThankedCount,
+		AvatarURL:   w.AvatarURL,
 		URL:         "https://www.zhihu.com/people/" + w.URLToken,
 	}
 }
@@ -127,14 +145,23 @@ func searchResultFrom(w wireSearchItem, rank int) SearchResult {
 	if title == "" {
 		title = o.Name // user type uses name not title
 	}
-	url := objectURL(o)
+	author := o.Author.Name
+	authorToken := o.Author.URLToken
+	if o.Type == "user" {
+		// for user results, author is the user themselves
+		author = o.Name
+		authorToken = o.Name
+	}
 	return SearchResult{
-		Rank:    rank,
-		Type:    o.Type,
-		ID:      o.ID,
-		Title:   title,
-		Excerpt: stripHTML(o.Excerpt),
-		URL:     url,
+		Rank:        rank,
+		Type:        o.Type,
+		ID:          o.ID,
+		Title:       title,
+		Excerpt:     stripHTML(o.Excerpt),
+		Author:      author,
+		AuthorToken: authorToken,
+		Votes:       o.VoteupCount,
+		URL:         objectURL(o),
 	}
 }
 

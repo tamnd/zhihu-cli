@@ -21,11 +21,13 @@ func (c *Client) Hot(ctx context.Context, limit int) ([]HotItem, error) {
 	for i, d := range resp.Data {
 		id := fmt.Sprintf("%d", d.Target.ID)
 		items = append(items, HotItem{
-			Rank:    i + 1,
-			Title:   d.Target.Title,
-			Heat:    d.DetailText,
-			Answers: d.Target.AnswerCount,
-			URL:     "https://www.zhihu.com/question/" + id,
+			Rank:      i + 1,
+			Title:     d.Target.Title,
+			Excerpt:   d.Target.Excerpt,
+			Heat:      d.DetailText,
+			Answers:   d.Target.AnswerCount,
+			Followers: d.Target.FollowerCount,
+			URL:       "https://www.zhihu.com/question/" + id,
 		})
 	}
 	if limit > 0 && limit < len(items) {
@@ -60,7 +62,7 @@ func (c *Client) Question(ctx context.Context, id string) (Question, error) {
 	if c.cfg.Cookie == "" {
 		return Question{}, ErrWalled
 	}
-	include := "data[*].is_normal,is_sticky,comment_count,view_count,follower_count,type,answer_count,detail,excerpt,description"
+	include := "data[*].is_normal,is_sticky,comment_count,view_count,follower_count,type,answer_count,detail,excerpt,description,topics"
 	u := fmt.Sprintf("%s/api/v4/questions/%s?include=%s", c.cfg.BaseURL, id, neturl.QueryEscape(include))
 	var w wireQuestion
 	if err := c.getJSON(ctx, u, &w); err != nil {
@@ -78,7 +80,7 @@ func (c *Client) Answers(ctx context.Context, id string, limit, offset int) ([]A
 	if limit <= 0 {
 		limit = 20
 	}
-	include := "data[*].is_normal,admin_collapsed_by,reward_info,is_collapsed,content,voteup_count,reshipment_settings,comment_count,created_time,updated_time,author"
+	include := "data[*].is_normal,admin_collapsed_by,reward_info,is_collapsed,content,excerpt,voteup_count,reshipment_settings,comment_count,created_time,updated_time,author"
 	u := fmt.Sprintf("%s/api/v4/questions/%s/answers?limit=%d&offset=%d&sort_by=default&include=%s",
 		c.cfg.BaseURL, id, limit, offset, neturl.QueryEscape(include))
 	var resp wireAnswerList
@@ -98,7 +100,7 @@ func (c *Client) Answer(ctx context.Context, id string) (Answer, error) {
 	if c.cfg.Cookie == "" {
 		return Answer{}, ErrWalled
 	}
-	include := "data[*].is_normal,admin_collapsed_by,content,voteup_count,comment_count,created_time,updated_time,author"
+	include := "data[*].is_normal,admin_collapsed_by,content,excerpt,voteup_count,comment_count,created_time,updated_time,author"
 	u := fmt.Sprintf("%s/api/v4/answers/%s?include=%s", c.cfg.BaseURL, id, neturl.QueryEscape(include))
 	var w wireAnswer
 	if err := c.getJSON(ctx, u, &w); err != nil {
@@ -113,7 +115,7 @@ func (c *Client) Article(ctx context.Context, id string) (Article, error) {
 	if c.cfg.Cookie == "" {
 		return Article{}, ErrWalled
 	}
-	include := "data[*].is_normal,admin_closed_comment,reward_info,is_collapsed,content,voteup_count,comment_count,author"
+	include := "data[*].is_normal,admin_closed_comment,reward_info,is_collapsed,content,excerpt,voteup_count,comment_count,author"
 	u := fmt.Sprintf("%s/api/v4/articles/%s?include=%s", c.cfg.BaseURL, id, neturl.QueryEscape(include))
 	var w wireArticle
 	if err := c.getJSON(ctx, u, &w); err != nil {
@@ -128,7 +130,7 @@ func (c *Client) User(ctx context.Context, token string) (User, error) {
 	if c.cfg.Cookie == "" {
 		return User{}, ErrWalled
 	}
-	include := "locations,employments,gender,educations,business,voteup_count,thanked_Count,follower_count,following_count,answer_count,articles_count,question_count"
+	include := "locations,employments,gender,educations,business,voteup_count,thanked_Count,follower_count,following_count,answer_count,articles_count,question_count,avatar_url"
 	u := fmt.Sprintf("%s/api/v4/members/%s?include=%s", c.cfg.BaseURL, neturl.PathEscape(token), neturl.QueryEscape(include))
 	var w wireUser
 	if err := c.getJSON(ctx, u, &w); err != nil {

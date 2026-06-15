@@ -2,7 +2,6 @@ package zhihu
 
 import (
 	"context"
-	"net/url"
 	"strings"
 
 	"github.com/tamnd/any-cli/kit"
@@ -70,9 +69,9 @@ func registerSuggest(app *kit.App) {
 		if len(in.Query) == 0 {
 			return errs.Usage("suggest requires a query")
 		}
-		q := url.QueryEscape(strings.Join(in.Query, " "))
+		q := strings.Join(in.Query, " ")
 		limit := effectiveLimit(in.Limit, 10)
-		in.Sess.Progressf("fetching suggestions for %q", strings.Join(in.Query, " "))
+		in.Sess.Progressf("fetching suggestions for %q", q)
 		items, err := in.Sess.Client.Suggest(ctx, q, limit)
 		if err != nil {
 			return MapErr(err)
