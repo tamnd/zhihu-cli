@@ -4,40 +4,67 @@ description: "The handful of things that trip people up, and how to fix each one
 weight: 40
 ---
 
-Most of these come down to network reality or how zhihu serves its data,
-not a bug. Fill this page out with the site-specific cases as you find them.
+## Exit code 4: auth required
 
-## Requests start failing or returning 429
+A gated command (question, answers, answer, article, user, search) returned
+exit 4. You need to supply your Zhihu session cookie:
 
-zhihu rate-limits like any public site. zhihu already paces
-requests and retries the transient failures, but a hard limit still means
-backing off. Raise the delay between requests with `--rate` (for example
-`--rate 1s`), lower any concurrency you have set, and retry later. A burst of
-429 or 5xx responses is the site asking you to slow down, not a defect.
+```bash
+export ZHIHU_COOKIE="your_z_c0_value"
+zhihu question 20010423
+```
 
-## Nothing is found for something you expected
+See [Getting the z_c0 value](/reference/configuration/#getting-the-z_c0-value)
+for the DevTools walkthrough.
 
-The public surface is not the whole site. Some data sits behind a login, a
-region, or a page that only renders with JavaScript, and that part is not
-reachable without the right session. Check that the input is spelled the way the
-site uses it, try a broader query, and see whether the same thing is visible in
-a private browser window before assuming it is missing.
+## Getting 429 or rate limit errors
 
-## A command needs a session
+Zhihu rate-limits like any public site. `zhihu` already paces requests and
+retries on 429 and 5xx, but a sustained burst still triggers limits. Raise
+the delay with `--rate` and reduce parallel invocations:
 
-Where a surface is gated, zhihu reads a cookie or token you supply
-rather than logging in for you. Pass it on the command that needs it and keep it
-out of your shell history. Commands that work without one stay anonymous.
+```bash
+zhihu hot --rate 1s
+zhihu answers 20010423 --rate 500ms --retries 5
+```
+
+## Question/answer content is truncated or empty
+
+The Zhihu API requires an `include` parameter listing which fields to return.
+`zhihu` sets the right `include` on every request. If content fields are empty,
+it usually means the endpoint returned a partial response — retry or check that
+your cookie is still valid.
+
+## Cookie expired or invalidated
+
+Zhihu session cookies expire, especially after a password change or a logout
+on another device. If you see exit 4 on a command that previously worked, your
+`z_c0` cookie has expired. Go through the DevTools flow again to get a fresh
+value.
 
 ## The binary is not on your PATH
 
-`go install` puts the binary in `$(go env GOPATH)/bin` (usually `~/go/bin`), and
-a release archive leaves it wherever you unpacked it. If your shell cannot find
-`zhihu`, add that directory to your `PATH`. See
-[installation](/getting-started/installation/).
+`go install` puts the binary in `$(go env GOPATH)/bin` (usually `~/go/bin`).
+A release archive leaves it wherever you unpacked it. Add the right directory
+to your `PATH`:
 
-## Seeing what zhihu actually did
+```bash
+export PATH="$PATH:$(go env GOPATH)/bin"
+```
 
-When something behaves unexpectedly, `-v` adds per-request detail so you can see
-the URLs it hit and the responses it got. That is usually enough to tell a rate
-limit apart from a genuinely empty result.
+See [installation](/getting-started/installation/) for the full options.
+
+## Seeing what zhihu actually sent
+
+`-v` adds per-request detail to stderr so you can see the URLs and responses:
+
+```bash
+zhihu hot -v 2>&1 | head -20
+```
+
+## Requests work in a browser but not in zhihu
+
+The hot list and suggest commands use a different User-Agent (Zhihu Android
+app) than your browser. For gated endpoints, make sure the cookie you copied
+is from `www.zhihu.com` (not `m.zhihu.com`), and that you copied the **Value**
+field of `z_c0`, not the Name.

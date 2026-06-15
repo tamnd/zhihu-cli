@@ -15,4 +15,3 @@ the [quick start](/getting-started/quick-start/).
   `database/sql`-style driver so a host can address zhihu as
   `zhihu://` URIs.
 
-Add one guide per real task as you build out zhihu.

@@ -22,8 +22,9 @@ func TestDomainInfo(t *testing.T) {
 
 func TestClassify(t *testing.T) {
 	cases := []struct{ in, typ, id string }{
-		{"12345", "hot", "12345"},
-		{"2049285900409091751", "hot", "2049285900409091751"},
+		{"https://www.zhihu.com/question/12345", "question", "12345"},
+		{"https://zhuanlan.zhihu.com/p/999", "article", "999"},
+		{"https://www.zhihu.com/question/12345/answer/678", "answer", "678"},
 	}
 	for _, tc := range cases {
 		typ, id, err := Domain{}.Classify(tc.in)
@@ -35,8 +36,16 @@ func TestClassify(t *testing.T) {
 }
 
 func TestLocate(t *testing.T) {
-	got, err := Domain{}.Locate("hot", "12345")
+	got, err := Domain{}.Locate("question", "12345")
 	want := "https://www.zhihu.com/question/12345"
+	if err != nil || got != want {
+		t.Errorf("Locate = (%q, %v), want (%q, nil)", got, err, want)
+	}
+}
+
+func TestLocateArticle(t *testing.T) {
+	got, err := Domain{}.Locate("article", "999")
+	want := "https://zhuanlan.zhihu.com/p/999"
 	if err != nil || got != want {
 		t.Errorf("Locate = (%q, %v), want (%q, nil)", got, err, want)
 	}

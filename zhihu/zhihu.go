@@ -1,41 +1,57 @@
 // Package zhihu is the library behind the zhihu command line:
-// the HTTP client, request shaping, and the typed data models for the Zhihu
-// hot list (热榜) and search suggestions.
+// the HTTP client, request shaping, and typed data models for the Zhihu (知乎)
+// Q&A platform.
 //
 // The Android User-Agent trick: the hot-list and suggest endpoints work without
 // a login session when the client identifies itself as the Zhihu Android app.
-// The Client sets both User-Agent and x-app-za on every request.
+// The Client sets User-Agent and x-app-za on every request.
+//
+// For gated endpoints (question, answers, answer, article, user, search) the
+// caller must supply the z_c0 cookie via Config.Cookie.  The client sends it
+// as both a Cookie header and an Authorization Bearer header so the Android-UA
+// code path also authenticates.
 package zhihu
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	neturl "net/url"
-	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
 const (
 	// defaultAndroidUA is the Zhihu Android app User-Agent.
-	// This UA bypasses the auth requirement on the hot-list and suggest endpoints.
+	// This UA bypasses signing requirements on the hot-list and suggest endpoints.
 	defaultAndroidUA = "com.zhihu.android/Futurism/6.1.0 (Android 9; Xiaomi MI 8)"
 
-	// appZAHeader is the x-app-za header value required alongside the Android UA.
+	// appZAHeader is the x-app-za value required alongside the Android UA.
 	appZAHeader = "OS=Android&Release=9&Model=MI+8&VersionName=6.1.0&VersionCode=1000&Width=1080&Height=1920&Installer=GooglePlay&DeviceType=AndroidPhone&Brand=Xiaomi"
 
-	// Host is the site this client talks to.
+	// apiVersion is the x-api-version sent on every request.
+	apiVersion = "3.0.40"
+
+	// Host is the primary site this client talks to.
 	Host = "zhihu.com"
 )
+
+// ErrWalled is returned when an endpoint requires authentication and no cookie
+// is configured.
+var ErrWalled = errors.New("this command requires a Zhihu session cookie (--cookie / ZHIHU_COOKIE)")
+
+// ErrNotFound is returned when the requested resource does not exist.
+var ErrNotFound = errors.New("resource not found")
 
 // Config holds all tunable parameters for the Client.
 type Config struct {
 	BaseURL   string
 	UserAgent string
 	AppZA     string
+	Cookie    string // z_c0 value, used as Cookie and Authorization Bearer
 	Rate      time.Duration
 	Timeout   time.Duration
 	Retries   int
@@ -69,64 +85,6 @@ func NewClient(cfg Config) *Client {
 	}
 }
 
-// Hot fetches the current Zhihu hot list.
-// It returns at most limit items (pass 0 for the API default of 50).
-func (c *Client) Hot(ctx context.Context, limit int) ([]HotItem, error) {
-	n := limit
-	if n <= 0 || n > 50 {
-		n = 50
-	}
-	u := fmt.Sprintf("%s/api/v3/feed/topstory/hot-lists/total?limit=%d", c.cfg.BaseURL, n)
-	body, err := c.get(ctx, u)
-	if err != nil {
-		return nil, err
-	}
-	var resp hotListResponse
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("decode hot list: %w", err)
-	}
-	items := make([]HotItem, 0, len(resp.Data))
-	for i, d := range resp.Data {
-		id := strconv.FormatInt(d.Target.ID, 10)
-		items = append(items, HotItem{
-			Rank:    i + 1,
-			Title:   d.Target.Title,
-			Heat:    d.DetailText,
-			Answers: d.Target.AnswerCount,
-			URL:     "https://www.zhihu.com/question/" + id,
-		})
-	}
-	if limit > 0 && limit < len(items) {
-		items = items[:limit]
-	}
-	return items, nil
-}
-
-// Suggest fetches autocomplete suggestions for the given query.
-// It returns at most limit items.
-func (c *Client) Suggest(ctx context.Context, query string, limit int) ([]Suggestion, error) {
-	u := fmt.Sprintf("%s/api/v4/search/suggest?q=%s", c.cfg.BaseURL, neturl.QueryEscape(query))
-	body, err := c.get(ctx, u)
-	if err != nil {
-		return nil, err
-	}
-	var resp suggestResponse
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("decode suggest: %w", err)
-	}
-	items := make([]Suggestion, 0, len(resp.Suggest))
-	for i, s := range resp.Suggest {
-		if s.Query == "" {
-			continue
-		}
-		items = append(items, Suggestion{Rank: i + 1, Query: s.Query})
-	}
-	if limit > 0 && limit < len(items) {
-		items = items[:limit]
-	}
-	return items, nil
-}
-
 func (c *Client) get(ctx context.Context, url string) ([]byte, error) {
 	var lastErr error
 	for attempt := 0; attempt <= c.cfg.Retries; attempt++ {
@@ -156,15 +114,35 @@ func (c *Client) do(ctx context.Context, rawURL string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	req.Header.Set("User-Agent", c.cfg.UserAgent)
+	req.Header.Set("x-api-version", apiVersion)
 	if c.cfg.AppZA != "" {
 		req.Header.Set("x-app-za", c.cfg.AppZA)
+	}
+	if c.cfg.Cookie != "" {
+		// cookie string may already contain "z_c0=" prefix or be the raw token
+		ck := c.cfg.Cookie
+		if !strings.HasPrefix(ck, "z_c0=") {
+			ck = "z_c0=" + ck
+		}
+		req.Header.Set("Cookie", ck)
+		// extract token value for Bearer (Android path also uses Authorization)
+		tok := strings.TrimPrefix(ck, "z_c0=")
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, true, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, false, ErrWalled
+	case http.StatusNotFound:
+		return nil, false, ErrNotFound
+	case http.StatusTooManyRequests:
+		return nil, true, fmt.Errorf("http %d", resp.StatusCode)
+	}
+	if resp.StatusCode >= 500 {
 		return nil, true, fmt.Errorf("http %d", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -172,6 +150,14 @@ func (c *Client) do(ctx context.Context, rawURL string) ([]byte, bool, error) {
 	}
 	b, err := io.ReadAll(resp.Body)
 	return b, err != nil, err
+}
+
+func (c *Client) getJSON(ctx context.Context, url string, out any) error {
+	b, err := c.get(ctx, url)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, out)
 }
 
 func (c *Client) pace() {
