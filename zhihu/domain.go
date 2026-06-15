@@ -2,154 +2,149 @@ package zhihu
 
 import (
 	"context"
-	"time"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
 
 	"github.com/tamnd/any-cli/kit"
 	"github.com/tamnd/any-cli/kit/errs"
 )
 
-// domain.go exposes zhihu as a kit Domain driver.
-//
-// A multi-domain host (ant) enables it with a single blank import:
-//
-//	import _ "github.com/tamnd/zhihu-cli/zhihu"
-//
-// The same Domain also builds the standalone zhihu binary (see cli.NewApp).
 func init() { kit.Register(Domain{}) }
 
-// Domain is the zhihu driver.
+// Domain is the Zhihu driver for the any-cli/kit framework.
 type Domain struct{}
 
-// Info describes the scheme, the hostnames a pasted link is matched against,
-// and the identity reused for the binary's help and version.
+// Info describes the scheme and hostnames a pasted link is matched against.
 func (Domain) Info() kit.DomainInfo {
 	return kit.DomainInfo{
-		Scheme: "zhihu",
-		Hosts:  []string{Host},
-		Identity: kit.Identity{
-			Binary: "zhihu",
-			Short:  "Zhihu hot list and search suggestions (知乎)",
-			Long: `zhihu fetches the current Zhihu hot-list and search suggestions
-from the public Zhihu mobile API. No login required.`,
-			Site: Host,
-			Repo: "https://github.com/tamnd/zhihu-cli",
-		},
+		Scheme:   "zhihu",
+		Hosts:    []string{"zhihu.com", "www.zhihu.com", "zhuanlan.zhihu.com"},
+		Identity: BaseIdentity(),
 	}
 }
 
-// Register installs the client factory and every operation onto app.
+// BaseIdentity is the help and version identity shared by the binary and any host.
+func BaseIdentity() kit.Identity {
+	return kit.Identity{
+		Binary: "zhihu",
+		Short:  "A command line for Zhihu (知乎).",
+		Long: `zhihu reads Zhihu (知乎) data and prints clean, pipeable records.
+
+It reads the hot list and search suggestions without any account. Question
+detail, answers, articles, user profiles, and search results are available
+with a session cookie (--cookie or ZHIHU_COOKIE).
+
+Records come out as table, list, markdown, JSON, JSONL, CSV, TSV, url, or raw.
+
+zhihu is an independent tool and is not affiliated with Zhihu or Zhihu Inc.`,
+		Site: "https://www.zhihu.com",
+		Repo: "https://github.com/tamnd/zhihu-cli",
+	}
+}
+
+// Defaults seeds the framework baseline from the zhihu defaults.
+func Defaults(c *kit.Config) {
+	d := DefaultConfig()
+	c.Rate = d.Rate
+	c.Timeout = d.Timeout
+	c.Retries = d.Retries
+	c.UserAgent = d.UserAgent
+}
+
+// Register installs the client factory and every Zhihu operation onto app.
 func (Domain) Register(app *kit.App) {
 	app.SetClient(newClient)
-
-	// hot: list the current Zhihu hot questions (热榜)
-	kit.Handle(app, kit.OpMeta{
-		Name:    "hot",
-		Group:   "read",
-		List:    true,
-		Summary: "List the current Zhihu hot questions (热榜)",
-	}, hotOp)
-
-	// suggest: autocomplete suggestions for a query
-	kit.Handle(app, kit.OpMeta{
-		Name:    "suggest",
-		Group:   "read",
-		List:    true,
-		Summary: "Get autocomplete suggestions for a search query",
-		Args:    []kit.Arg{{Name: "query", Help: "search query to autocomplete"}},
-	}, suggestOp)
+	registerOps(app)
 }
 
-// newClient builds the client from host-resolved config.
-func newClient(_ context.Context, cfg kit.Config) (any, error) {
-	c := DefaultConfig()
-	if cfg.UserAgent != "" {
-		c.UserAgent = cfg.UserAgent
-	}
-	if cfg.Rate > 0 {
-		c.Rate = cfg.Rate
-	}
-	if cfg.Retries > 0 {
-		c.Retries = cfg.Retries
-	}
-	if cfg.Timeout > 0 {
-		c.Timeout = cfg.Timeout
-	}
-	return NewClient(c), nil
+// Register is a convenience so callers don't need to name the zero-value Domain.
+func Register(app *kit.App) { Domain{}.Register(app) }
+
+// Session is the per-run client kit injects into every operation.
+type Session struct {
+	Client *Client
+	Quiet  bool
 }
 
-// --- inputs ---
-
-type hotInput struct {
-	Limit  int           `kit:"flag,inherit" help:"max results"`
-	Delay  time.Duration `kit:"flag,inherit" help:"minimum spacing between requests"`
-	Client *Client       `kit:"inject"`
+// Progressf prints a one-line progress note to stderr unless quiet.
+func (s *Session) Progressf(format string, args ...any) {
+	if s == nil || s.Quiet {
+		return
+	}
+	_, _ = fmt.Fprintf(os.Stderr, format+"\n", args...)
 }
 
-type suggestInput struct {
-	Query  string        `kit:"arg" help:"search query to autocomplete"`
-	Limit  int           `kit:"flag,inherit" help:"max results"`
-	Delay  time.Duration `kit:"flag,inherit" help:"minimum spacing between requests"`
-	Client *Client       `kit:"inject"`
+func newClient(_ context.Context, c kit.Config) (any, error) {
+	cfg := DefaultConfig()
+	if c.UserAgent != "" {
+		cfg.UserAgent = c.UserAgent
+	}
+	if c.Rate > 0 {
+		cfg.Rate = c.Rate
+	}
+	if c.Timeout > 0 {
+		cfg.Timeout = c.Timeout
+	}
+	if c.Retries > 0 {
+		cfg.Retries = c.Retries
+	}
+	if v, ok := c.Extra["cookie"]; ok && v != "" {
+		cfg.Cookie = v
+	}
+	return &Session{Client: NewClient(cfg), Quiet: c.Quiet}, nil
 }
 
-// --- handlers ---
-
-func hotOp(ctx context.Context, in hotInput, emit func(HotItem) error) error {
-	limit := in.Limit
-	if limit <= 0 {
-		limit = 20
+// MapErr converts a library error into the kit error kind with the right exit code.
+func MapErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrWalled):
+		return errs.NeedAuth("%s", err.Error())
+	case errors.Is(err, ErrNotFound):
+		return errs.NotFound("%s", err.Error())
+	default:
+		return err
 	}
-	items, err := in.Client.Hot(ctx, limit)
-	if err != nil {
-		return mapErr(err)
-	}
-	for _, item := range items {
-		if err := emit(item); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
-func suggestOp(ctx context.Context, in suggestInput, emit func(Suggestion) error) error {
-	limit := in.Limit
-	if limit <= 0 {
-		limit = 10
-	}
-	items, err := in.Client.Suggest(ctx, in.Query, limit)
-	if err != nil {
-		return mapErr(err)
-	}
-	for _, item := range items {
-		if err := emit(item); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// --- Resolver: pure string functions, no network ---
-
-// Classify turns an input into the canonical (type, id).
-// Zhihu questions live at /question/{id}.
+// Classify turns an input URL into the canonical (type, id).
 func (Domain) Classify(input string) (uriType, id string, err error) {
 	if input == "" {
 		return "", "", errs.Usage("empty zhihu reference")
 	}
-	return "hot", input, nil
+	// Route by path segment — answer before question since /question/N/answer/M
+	// contains both path segments.
+	if anid, err2 := parseAnswerID(input); err2 == nil && strings.Contains(input, "/answer/") {
+		return "answer", anid, nil
+	}
+	if strings.Contains(input, "/p/") {
+		if aid, err2 := parseArticleID(input); err2 == nil {
+			return "article", aid, nil
+		}
+	}
+	if strings.Contains(input, "/question/") {
+		if qid, err2 := parseQuestionID(input); err2 == nil {
+			return "question", qid, nil
+		}
+	}
+	return "", "", errs.Usage("unrecognised zhihu reference: %q", input)
 }
 
 // Locate returns the live https URL for a (type, id).
 func (Domain) Locate(uriType, id string) (string, error) {
 	switch uriType {
-	case "hot":
+	case "question":
 		return "https://www.zhihu.com/question/" + id, nil
+	case "answer":
+		return "https://www.zhihu.com/answer/" + id, nil
+	case "article":
+		return "https://zhuanlan.zhihu.com/p/" + id, nil
+	case "user":
+		return "https://www.zhihu.com/people/" + id, nil
 	default:
 		return "", errs.Usage("zhihu has no resource type %q", uriType)
 	}
-}
-
-// mapErr converts a library error into the kit error kind.
-func mapErr(err error) error {
-	return err
 }

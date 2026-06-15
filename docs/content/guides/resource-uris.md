@@ -1,68 +1,94 @@
 ---
 title: "Resource URIs"
-description: "Use zhihu as a database/sql-style driver so a host program can address zhihu as zhihu:// URIs."
+description: "Use zhihu as a database/sql-style driver so a host program can address Zhihu content as zhihu:// URIs."
 weight: 20
 ---
 
-`zhihu` is a command line, but the `zhihu` Go package is also a
-small driver that makes zhihu addressable as a resource URI. A host
-program registers it the way a program registers a database driver with
-`database/sql`, then dereferences `zhihu://` URIs without knowing
-anything about how zhihu is fetched.
+`zhihu` is a command line, but the `zhihu` Go package also works as a driver
+so a host program can address Zhihu content through `zhihu://` URIs without
+knowing anything about how the data is fetched.
 
 The host that does this today is [ant](https://github.com/tamnd/ant), a single
-binary that puts one URI namespace over a family of site tools. The examples
-below use `ant`; any program that links the package gets the same behaviour.
+binary that puts one URI namespace over a family of site tools.
 
 ## Mounting the driver
 
-A host enables the driver with one blank import, exactly like `import _
-"github.com/lib/pq"`:
+A host enables the driver with one blank import, the same way a Go program
+imports a `database/sql` driver:
 
 ```go
 import _ "github.com/tamnd/zhihu-cli/zhihu"
 ```
 
-The package's `init` registers a domain with the scheme `zhihu` for the
-host `zhihu.com`. The standalone `zhihu` binary does not change.
+The package's `init` registers the `zhihu` domain. The standalone `zhihu`
+binary is unaffected.
 
-## Addressing records
+## Addressable record types
 
-A URI is `scheme://authority/id`. The scaffold ships one type:
+Each resolver operation in `zhihu/ops.go` is a URI authority:
 
-| URI                              | What it is                              |
-| -------------------------------- | --------------------------------------- |
-| `zhihu://page/<path>`    | a page, keyed by its path on zhihu.com |
+| URI | Record type |
+|-----|-------------|
+| `zhihu://question/<id>` | question metadata |
+| `zhihu://answers/<question-id>` | answer list for a question |
+| `zhihu://answer/<id>` | single answer |
+| `zhihu://article/<id>` | column article |
+| `zhihu://user/<url_token>` | user profile |
+| `zhihu://search/<query>` | search results |
 
 ```bash
-ant get zhihu://page/<path>    # the page record
-ant cat zhihu://page/<path>    # just the body text
-ant url zhihu://page/<path>    # the live https URL
-ant resolve https://zhihu.com/<path> # a pasted link, back to its URI
+ant get  zhihu://question/20010423       # question record as JSON
+ant cat  zhihu://answer/1234567          # answer body text
+ant url  zhihu://article/111222          # the live zhihu.com URL
+ant resolve https://www.zhihu.com/question/20010423  # pasted link → URI
 ```
 
-As you add resolver operations in `zhihu/domain.go`, each new `URIType`
-becomes another addressable authority here, with no extra wiring. See
-[add a command](/guides/adding-a-command/).
+## Passing the cookie
+
+All gated commands need a `z_c0` cookie. Set it once:
+
+```bash
+export ZHIHU_COOKIE=<your z_c0 value>
+ant get zhihu://question/20010423
+```
+
+Or pass it per-call:
+
+```bash
+ant get zhihu://question/20010423 --zhihu.cookie <value>
+```
+
+## Resolving pasted links
+
+`Classify` in `zhihu/domain.go` maps any `zhihu.com` URL to its URI type and
+id, so a host can accept plain web links:
+
+```bash
+ant resolve "https://www.zhihu.com/question/20010423/answer/678901"
+# → zhihu://answer/678901
+
+ant resolve "https://zhuanlan.zhihu.com/p/111222"
+# → zhihu://article/111222
+```
 
 ## Walking the graph
 
-`ls` lists the members of a collection, and every member is itself an
-addressable URI, so a host can follow the graph and write it to disk:
+List operations emit records that are themselves addressable:
 
 ```bash
-ant ls     zhihu://page/<path>             # the pages this one links to
-ant export zhihu://page/<path> --follow 1 --to ./data
+ant ls zhihu://answers/20010423     # answer stubs, each a URI
+ant export zhihu://answers/20010423 --to ./answers/
 ```
 
-The example `links` op emits page stubs, so each listed member is a
-`zhihu://page/` URI in its own right. When you model edges between your
-real records with `kit:"link"` tags, `ant export --follow` and `ant graph` walk
-those edges too, across tools when a link points at another site's scheme.
+`ant export --follow` can walk `kit:"link"` edges across tools when a
+field in one record points at another site's URI scheme.
 
-## Why this is the same code
+## Why the binary and the driver share the same code
 
-The driver and the binary share one definition per operation. A resolver op
-answers both `zhihu page` on the command line and `ant get
-zhihu://page/...` through a host, from the same handler and the same
-client. There is no second implementation to keep in step.
+Each operation is defined once with `kit.Handle`. The same handler answers
+`zhihu question 20010423` on the command line and `ant get
+zhihu://question/20010423` through the driver. There is no second
+implementation to keep in step.
+
+See [extend zhihu-cli](/guides/adding-a-command/) for how to add a new
+surface.
