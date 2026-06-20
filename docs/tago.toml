@@ -1,6 +1,6 @@
 title       = "zhihu"
 baseURL     = "https://zhihu-cli.tamnd.com/"
-description = "A command line for zhihu."
+description = "A command line for Zhihu (知乎). Read the hot list, questions, answers, articles, and user profiles. One pure-Go binary, no API key."
 contentDir  = "content"
 outputDir   = "public"
 theme       = "tago-doks"

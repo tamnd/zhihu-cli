@@ -1,99 +1,133 @@
 ---
-title: "Add a command"
-description: "Model a real zhihu record and expose it as a command, a route, and a tool at once."
+title: "Extend zhihu-cli"
+description: "Add a new Zhihu surface as a command, HTTP route, and URI-addressable resource."
 weight: 10
 ---
 
-The scaffold ships one example type, `page`. Real work means modelling the
-records zhihu actually serves. You do that in two files, and every surface
-updates itself.
+`zhihu-cli` exposes eight commands today. The same pattern works if you want
+to add a new surface — a video (`zvideo`), a column (`zhuanlan`), or a pin
+(`想法`). The change touches three places: a type, a client method, and an
+operation registration. Everything else — the CLI, the HTTP server, MCP, and
+the resource-URI driver — updates itself.
 
-## 1. Model the record
+## 1. Add the type
 
-In `zhihu/zhihu.go`, add a struct for the thing you are fetching
-and a client method that returns it. The `kit` struct tags decide how a host
-addresses the record:
+In `zhihu/types.go`, add a struct and the wire type it decodes from:
 
 ```go
-type Item struct {
-    ID    string `json:"id"    kit:"id"`              // the URI id
-    Title string `json:"title"`
-    Body  string `json:"body"  kit:"body"`            // what cat and Markdown print
-    Owner string `json:"owner" kit:"link,kind=zhihu/user"` // an edge to another record
+// Zvideo is a Zhihu video post.
+type Zvideo struct {
+    ID          int64  `json:"id"`
+    Title       string `json:"title"`
+    Description string `json:"description" table:",truncate"`
+    Author      string `json:"author"`
+    AuthorToken string `json:"author_token"`
+    Plays       int    `json:"plays"       table:",right"`
+    URL         string `json:"url"         kit:"url" table:",truncate"`
 }
 
-func (c *Client) GetItem(ctx context.Context, id string) (*Item, error) {
-    body, err := c.Get(ctx, BaseURL+"/items/"+id+".json")
-    if err != nil {
-        return nil, err
-    }
-    // decode body into an Item ...
-    return item, nil
+// wire type, unexported
+type wireZvideo struct {
+    ID          int64      `json:"id"`
+    Title       string     `json:"title"`
+    Description string     `json:"description"`
+    PlayCount   int        `json:"play_count"`
+    Author      wireAuthor `json:"author"`
 }
 ```
 
-- `kit:"id"` marks the field that becomes the URI id.
-- `kit:"body"` marks the prose that `cat` and the Markdown export render.
-- `kit:"link,kind=<scheme>/<type>"` marks an outbound edge. It can point at
-  another zhihu type or at another site entirely, which is what lets a
-  host walk the graph across tools.
-
-## 2. Declare the operation
-
-In `zhihu/domain.go`, add an input struct and a handler, then register
-it in `Register`:
+Add a converter in `zhihu/wire.go`:
 
 ```go
-type itemRef struct {
-    Ref    string  `kit:"arg" help:"item id or URL"`
-    Client *Client `kit:"inject"`
-}
-
-func getItem(ctx context.Context, in itemRef, emit func(*Item) error) error {
-    it, err := in.Client.GetItem(ctx, in.Ref)
-    if err != nil {
-        return mapErr(err)
+func zvideoFrom(w wireZvideo) Zvideo {
+    return Zvideo{
+        ID:          w.ID,
+        Title:       w.Title,
+        Description: stripHTML(w.Description),
+        Author:      w.Author.Name,
+        AuthorToken: w.Author.URLToken,
+        Plays:       w.PlayCount,
+        URL:         fmt.Sprintf("https://www.zhihu.com/zvideo/%d", w.ID),
     }
-    return emit(it)
 }
-
-// inside Register(app):
-kit.Handle(app, kit.OpMeta{Name: "item", Group: "read", Single: true,
-    Summary: "Fetch an item by id or URL", URIType: "item", Resolver: true,
-    Args: []kit.Arg{{Name: "ref", Help: "item id or URL"}}}, getItem)
 ```
 
-That is the whole change. `kit.Handle` reflects the input for flags and the
-output for the record shape, so the operation immediately becomes:
+## 2. Add the client method
+
+In `zhihu/api.go`, add a method on `*Client`. Gated surfaces require the cookie
+guard; open surfaces (like hot and suggest) do not.
+
+```go
+// Zvideo fetches a Zhihu video post by numeric id.
+// Requires session cookie.
+func (c *Client) Zvideo(ctx context.Context, id string) (Zvideo, error) {
+    if c.cfg.Cookie == "" {
+        return Zvideo{}, ErrWalled
+    }
+    include := "data[*].author,play_count,description"
+    u := fmt.Sprintf("%s/api/v4/zvideos/%s?include=%s",
+        c.cfg.BaseURL, id, neturl.QueryEscape(include))
+    var w wireZvideo
+    if err := c.getJSON(ctx, u, &w); err != nil {
+        return Zvideo{}, err
+    }
+    return zvideoFrom(w), nil
+}
+```
+
+## 3. Register the operation
+
+In `zhihu/ops.go`, add an input struct, a handler, and register both:
+
+```go
+type zvideoIn struct {
+    ID   string   `kit:"arg" help:"zvideo id or URL"`
+    Sess *Session `kit:"inject"`
+}
+
+func registerZvideo(app *kit.App) {
+    kit.Handle(app, kit.OpMeta{
+        Name:    "zvideo",
+        Group:   "read",
+        Single:  true,
+        Summary: "One Zhihu video post (requires --cookie)",
+        Args:    []kit.Arg{{Name: "id-or-url", Help: "zvideo id or URL"}},
+    }, func(ctx context.Context, in zvideoIn, emit func(Zvideo) error) error {
+        id, err := parseZvideoID(in.ID)
+        if err != nil {
+            return errs.Usage("%s", err.Error())
+        }
+        in.Sess.Progressf("fetching zvideo %s", id)
+        v, err := in.Sess.Client.Zvideo(ctx, id)
+        if err != nil {
+            return MapErr(err)
+        }
+        return emit(v)
+    })
+}
+```
+
+Then call `registerZvideo(app)` from `registerOps`.
+
+That is the whole change:
 
 ```bash
-zhihu item <id>                 # the command
-curl 'localhost:7777/v1/item/<id>'      # the route, under serve
-ant get zhihu://item/<id>       # the URI dereference, via a host
+zhihu zvideo 1234567            # from the CLI
+curl 'localhost:7777/v1/zvideo/1234567'  # from the HTTP server
+ant get zhihu://zvideo/1234567  # as a resource URI via ant
 ```
 
-## Resolver ops and list ops
+## Error mapping
 
-Two flags shape how a host treats an operation:
+`MapErr` in `zhihu/domain.go` translates sentinel errors to exit codes:
 
-- **`Single: true`** with **`Resolver: true`** marks the canonical one-record
-  fetch for a `URIType`. It answers `ant get`.
-- **`List: true`** marks a member-lister for a parent resource. It answers
-  `ant ls`. A list op should emit records that are themselves addressable
-  (often a lightweight stub of a resolver type), so every member is a URI a host
-  can follow. The example `links` op does this with page stubs.
+| Error | Exit | Meaning |
+|-------|------|---------|
+| `ErrWalled` | 4 | cookie required |
+| `ErrNotFound` | 5 | 404 from Zhihu |
 
-## Map errors to exit codes
+Return the result of `MapErr(err)` from every handler; do not handle `ErrWalled`
+or `ErrNotFound` directly in the handler.
 
-Return the `errs` kinds from `mapErr` so every surface reports the same outcome
-with the same exit code:
-
-```go
-case errors.Is(err, ErrNotFound):
-    return errs.NotFound("%s", err.Error())
-case errors.Is(err, ErrRateLimited):
-    return errs.RateLimited("%s", err.Error())
-```
-
-See [output formats](/reference/output/) for how records render, and
-[resource URIs](/guides/resource-uris/) for how a host addresses them.
+See [resource URIs](/guides/resource-uris/) for how a host like `ant` addresses
+the new type once it is registered.
